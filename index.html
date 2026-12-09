@@ -70,6 +70,7 @@ select,input[type=text],input[type=date]{background:var(--surface);border:1px so
 .panel h3 small{font:400 13px var(--font-body)}
 .grid2{display:grid;grid-template-columns:1.55fr 1fr;gap:16px;margin-top:16px}
 .grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:16px;margin-top:16px}
+.grid4{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:16px}
 .stack{display:grid;gap:16px;align-content:start}
 
 #kpi{display:grid;grid-template-columns:repeat(5,1fr);padding:0;overflow:hidden}
@@ -107,6 +108,14 @@ select,input[type=text],input[type=date]{background:var(--surface);border:1px so
 .tg div:first-child{display:flex;flex-direction:column;min-width:0}.tg small{font-size:12px}
 .tr{display:flex;flex-direction:column;align-items:flex-end;gap:4px;text-align:right}
 
+/* hutang defisit & piutang */
+.btn.sm{padding:5px 11px;min-height:32px;font-size:13px;border-radius:9px}
+.dfs{border:1px solid var(--line);background:var(--soft);border-radius:12px;padding:12px 14px;margin-bottom:6px}
+.dfh{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin-bottom:2px}.dfh span{color:var(--muted);font-size:13px}.dfh b{font:700 22px var(--font-display);letter-spacing:-.01em}
+.dfa{margin:8px 0 4px}.dfr{margin-top:8px;border-top:1px dashed var(--line);padding-top:6px;font-size:13px}
+.dfr div{display:flex;justify-content:space-between;gap:8px;padding:3px 0}.dfr span{color:var(--muted)}
+.piut{background:var(--soft);border:1px solid var(--line);border-radius:12px;padding:10px 12px;display:grid;gap:8px}
+#piutang .tg .tr .btn{margin-top:2px}
 /* riwayat */
 .filters{display:grid;grid-template-columns:1.6fr 1fr 1fr auto;gap:10px;margin-bottom:12px;align-items:center}
 .filters label.chk{white-space:nowrap}
@@ -151,7 +160,7 @@ select,input[type=text],input[type=date]{background:var(--surface);border:1px so
 
 @media (max-width:1060px){
   #kpi{grid-template-columns:repeat(2,1fr)}.k{border-bottom:1px solid var(--line)}.k:nth-child(2n){border-right:0}.k:last-child{grid-column:1/-1;border-bottom:0}
-  .grid2,.grid3{grid-template-columns:1fr}
+  .grid2,.grid3,.grid4{grid-template-columns:1fr}
 }
 @media (max-width:720px){
   #app{padding:0 12px 100px}.brand h1{font-size:22px}.brand span{display:none}
@@ -207,10 +216,11 @@ select,input[type=text],input[type=date]{background:var(--surface);border:1px so
     </div>
   </div>
 
-  <div class="grid3">
+  <div class="grid4">
     <section class="panel"><h3>Anggaran <small id="budgetTitle"></small></h3><div id="budget"></div></section>
     <section class="panel"><h3>Tagihan & target</h3><div id="targets"></div></section>
     <section class="panel"><h3>Hutang</h3><div id="hutang"></div></section>
+    <section class="panel"><h3>Piutang <small>uang yang dipinjam orang lain</small></h3><div id="piutang"></div></section>
   </div>
 
   <section class="panel" style="margin-top:16px">

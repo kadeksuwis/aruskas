@@ -17,7 +17,7 @@ const SUMBER_AUTO = ['auto_15_10_5', 'rebalance'];
 const S = {
   token: sessionStorage.getItem('ak_token') || '', data: null, loading: false,
   prefs: Object.assign({ theme: '', hide: false, mode: '', hari: 0 }, JSON.parse(localStorage.getItem('ak_prefs') || '{}')),
-  period: { mode: 'bulan', key: '', year: '' }, page: 1, q: '', fTipe: '', fKat: '', fReview: false, charts: {}, lockTimer: null
+  period: { mode: 'bulan', key: '', year: '' }, page: 1, q: '', fTipe: '', fKat: '', fReview: false, charts: {}, lockTimer: null, tutupSudah: false
 };
 
 /* ---------- util ---------- */
@@ -79,8 +79,7 @@ async function muat(silent) {
   S.loading = true; if (!silent) $('#app').classList.add('loading');
   try { S.data = await apiRead('bootstrap'); }
   finally { S.loading = false; $('#app').classList.remove('loading'); }
-  if (!S.prefs.mode) S.prefs.mode = String(cfgv('mode_bulan', 'KALENDER')).toUpperCase();
-  if (!S.prefs.hari) S.prefs.hari = cfgn('hari_awal_siklus', 25);
+  if (!(DEMO && S.prefs.modeSet)) { S.prefs.mode = String(cfgv('mode_bulan', 'KALENDER')).toUpperCase(); S.prefs.hari = cfgn('hari_awal_siklus', 25); }
   if (!S.period.key) { S.period.key = keyOf(today()); S.period.year = S.period.key.slice(0, 4); }
   render();
 }
@@ -124,6 +123,7 @@ function saldoDompet() {
   const cut = String(cfgv('tanggal_saldo_awal', '0000-00-00')).slice(0, 10); const s = {};
   (S.data.dompet || []).forEach(d => s[d.id] = Number(d.saldo_awal) || 0);
   (S.data.transaksi || []).forEach(t => {
+    if (t.sumber === 'susulan') { if (t.dompet_tujuan && s[t.dompet_tujuan] !== undefined) s[t.dompet_tujuan] += t.nominal; return; }   // penyesuaian historis: selalu menambah modal tujuan, tidak memotong dompet
     if (!t.tanggal || t.tanggal < cut) return;
     if (t.dompet_asal && s[t.dompet_asal] !== undefined) s[t.dompet_asal] -= t.nominal - (t.tipe === 'KELUAR' ? (t.diskon || 0) : 0);
     if (t.dompet_tujuan && s[t.dompet_tujuan] !== undefined) s[t.dompet_tujuan] += t.nominal;
@@ -161,7 +161,26 @@ function hutangRingkas() {
     const pokok = tx.filter(t => t.tipe === 'HUTANG' && t.hutang_id === h.id).reduce((a, t) => a + t.nominal, 0);
     const bayar = tx.filter(t => t.tipe === 'KELUAR' && t.kategori === 'Bayar Hutang' && t.hutang_id === h.id).reduce((a, t) => a + t.nominal - (t.diskon || 0), 0);
     const lunas = h.status === 'LUNAS'; out.push(Object.assign({}, h, { pokok, bayar, sisa: lunas ? 0 : Math.max(0, pokok - bayar), lunas }));
-  }); return out;
+  }); return out.sort((a, b) => (b.id === 'ht_defisit') - (a.id === 'ht_defisit'));
+}
+/* Sisa bulanan seperti kolom "Sisa" Excel: Masuk(Bulanan+Harian) - (Keluar bersih + Investasi). Bayar Hutang, investasi susulan & Bebas dikecualikan. */
+function defisitInfo(key) {
+  let masuk = 0, keluar = 0, inv = 0;
+  (S.data.transaksi || []).forEach(t => {
+    if (!t.tanggal || keyOf(t.tanggal) !== key) return;
+    if (t.tipe === 'MASUK' && t.kategori !== 'Bebas') masuk += t.nominal;
+    else if (t.tipe === 'KELUAR' && t.kategori !== 'Bayar Hutang') keluar += t.nominal - (t.diskon || 0);
+    else if (t.tipe === 'INVESTASI' && t.sumber !== 'susulan') inv += t.nominal;
+  });
+  return { masuk, keluar, inv, sisa: masuk - (keluar + inv) };
+}
+function piutangRingkas() {
+  const tx = S.data.transaksi || [];
+  return (S.data.piutang || []).map(p => {
+    const bayar = tx.filter(t => t.tipe === 'MASUK' && t.piutang_id === p.id).reduce((a, t) => a + t.nominal, 0);
+    const sisaRaw = Math.max(0, p.nominal - bayar);
+    return Object.assign({}, p, { bayar, sisaRaw, sisa: p.status === 'AKTIF' ? sisaRaw : 0 });
+  });
 }
 function targetStatus() {
   const tx = S.data.transaksi || []; const t0 = today();
@@ -175,7 +194,7 @@ function targetStatus() {
 /* ---------- tema, kunci ---------- */
 function setTheme(t) { S.prefs.theme = t; document.documentElement.dataset.theme = t; savePrefs(); if (S.data) renderCharts(); }
 function initTheme() { if (!S.prefs.theme) S.prefs.theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'; document.documentElement.dataset.theme = S.prefs.theme; }
-function kunci() { S.token = ''; sessionStorage.removeItem('ak_token'); S.data = null; $('#lock').classList.remove('hidden'); $('#app').classList.add('hidden'); $('#pinInfo').textContent = ''; pin = ''; renderDots(); closeModal(); }
+function kunci() { S.token = ''; sessionStorage.removeItem('ak_token'); S.data = null; S.tutupSudah = false; $('#lock').classList.remove('hidden'); $('#app').classList.add('hidden'); $('#pinInfo').textContent = ''; pin = ''; renderDots(); closeModal(); }
 function resetIdle() {
   clearTimeout(S.lockTimer); const m = Number(CFG.LOCK_TIMEOUT_MENIT); if (!m || !S.token) return;
   S.lockTimer = setTimeout(() => { kunci(); }, m * 60000);
@@ -189,7 +208,7 @@ async function tekan(k) {
     try {
       S.token = await sha256(pin + ':' + CFG.PIN_SALT);
       await muat(); sessionStorage.setItem('ak_token', S.token);
-      $('#lock').classList.add('hidden'); $('#app').classList.remove('hidden'); resetIdle(); pin = ''; renderDots();
+      $('#lock').classList.add('hidden'); $('#app').classList.remove('hidden'); resetIdle(); pin = ''; renderDots(); jalankanTutup();
     } catch (e) {
       S.token = ''; pin = ''; renderDots(); $('#pinInfo').textContent = e.message === 'Failed to fetch' ? 'Tidak bisa menghubungi server. Cek API_URL.' : e.message; $('#dots').classList.add('shake'); setTimeout(() => $('#dots').classList.remove('shake'), 400);
     }
@@ -199,7 +218,7 @@ async function tekan(k) {
 /* ---------- render utama ---------- */
 function render() {
   $('#demoBadge').classList.toggle('hidden', !DEMO);
-  renderPeriodBar(); renderKPI(); renderRasio(); renderWallets(); renderBudget(); renderTargets(); renderHutang(); renderHistory(); renderCharts();
+  renderPeriodBar(); renderKPI(); renderRasio(); renderWallets(); renderBudget(); renderTargets(); renderHutang(); renderPiutang(); renderHistory(); renderCharts();
 }
 function renderPeriodBar() {
   $$('#segMode button').forEach(b => b.classList.toggle('on', b.dataset.m === S.period.mode));
@@ -290,8 +309,31 @@ function renderTargets() {
   }).join('') : '<p class="muted">Semua target lunas, atau belum ada target aktif.</p>';
 }
 function renderHutang() {
-  const arr = hutangRingkas().filter(h => !h.lunas && h.sisa > 0);
-  $('#hutang').innerHTML = arr.length ? arr.map(h => `<div class="tg"><div><b>${esc(h.pemberi)}</b><small>${h.jatuh_tempo ? 'jatuh tempo ' + h.jatuh_tempo : 'tanpa jatuh tempo'} · terbayar ${rp(h.bayar)}</small></div><div class="tr"><b class="keluar">${rp(h.sisa)}</b><span class="muted">dari ${rp(h.pokok)}</span></div></div>`).join('') : '<p class="muted">Tidak ada hutang aktif.</p>';
+  const arr = hutangRingkas(); const def = arr.find(h => h.id === 'ht_defisit'); const lain = arr.filter(h => h.id !== 'ht_defisit' && !h.lunas && h.sisa > 0);
+  const cur = keyOf(today()); const di = defisitInfo(cur);
+  const rinci = (S.data.transaksi || []).filter(t => t.tipe === 'HUTANG' && t.hutang_id === 'ht_defisit').sort((a, b) => (b.tanggal || '').localeCompare(a.tanggal || '')).slice(0, 5);
+  let html = '';
+  if (def) {
+    html += `<div class="dfs"><div class="dfh"><span>Akumulasi Hutang Defisit</span><b class="${def.sisa > 0 ? 'keluar' : 'masuk'}">${rp(def.sisa)}</b></div>
+      <small>Terkumpul ${rp(def.pokok)} · sudah dibayar ${rp(def.bayar)}. Tidak memengaruhi saldo dompet sampai Anda membayarnya.</small>
+      <div class="dfa"><button class="btn sm" id="btnBayarDef">Bayar hutang defisit</button></div>
+      ${rinci.length ? '<div class="dfr">' + rinci.map(t => `<div><span>${t.tanggal ? t.tanggal.slice(0, 7) : '—'} · ${t.sumber === 'defisit_awal' ? 'saldo awal (2026)' : t.sumber === 'defisit_auto' ? 'otomatis' : 'manual'}</span><b>${rp(t.nominal)}</b></div>`).join('') + '</div>' : ''}</div>`;
+    const lbl = keyLabel(cur);
+    html += `<p class="note">${di.masuk <= 0 ? `<b>${lbl}:</b> belum ada pemasukan Bulanan/Harian.` : di.sisa >= 0 ? `<b>${lbl}:</b> sisa jatah ${rp(di.sisa)} — aman, tidak menambah hutang.` : `<b>${lbl}:</b> defisit sementara <b class="keluar">${rp(-di.sisa)}</b>. Masuk ke Akumulasi Hutang Defisit setelah bulan ditutup; saldo dompet tidak berubah.`}</p>`;
+  }
+  html += lain.map(h => `<div class="tg"><div><b>${esc(h.pemberi)}</b><small>${h.jatuh_tempo ? 'jatuh tempo ' + h.jatuh_tempo : 'tanpa jatuh tempo'} · terbayar ${rp(h.bayar)}</small></div><div class="tr"><b class="keluar">${rp(h.sisa)}</b><span class="muted">dari ${rp(h.pokok)}</span></div></div>`).join('');
+  if (!def && !lain.length) html = '<p class="muted">Tidak ada hutang aktif.</p>';
+  $('#hutang').innerHTML = html;
+  const b = $('#btnBayarDef'); if (b) b.onclick = () => bukaForm('KELUAR', null, { kat: 'Bayar Hutang', hutang: 'ht_defisit' });
+}
+function renderPiutang() {
+  const arr = piutangRingkas().filter(p => p.status !== 'DIBATALKAN'); const aktif = arr.filter(p => p.status === 'AKTIF' && p.sisa > 0.004).sort((a, b) => (a.tanggal || '').localeCompare(b.tanggal || ''));
+  const sum = f => arr.reduce((a, p) => a + f(p), 0); const totalSisa = aktif.reduce((a, p) => a + p.sisa, 0);
+  const tidak = sum(p => p.status === 'TIDAK_KEMBALI' ? p.sisaRaw : 0);
+  $('#piutang').innerHTML = `<div class="dfh"><span>Total piutang aktif</span><b class="masuk">${rp(totalSisa)}</b></div>
+    <small class="muted">Pernah dipinjamkan ${rp(sum(p => p.nominal))} · sudah kembali ${rp(sum(p => p.bayar))}${tidak ? ' · tidak kembali ' + rp(tidak) : ''}</small>` +
+    (aktif.length ? aktif.map(p => `<div class="tg" data-id="${esc(p.id)}"><div><b>${esc(p.peminjam)}</b><small>${p.tanggal || ''} · dipinjam ${rp(p.nominal)}${p.bayar ? ' · kembali ' + rp(p.bayar) : ''}</small></div><div class="tr"><b>${rp(p.sisa)}</b><button class="btn sm" data-act="terima">Terima pengembalian</button></div></div>`).join('') : '<p class="muted">Tidak ada piutang aktif. Catat lewat Keluar › Pinjamkan/Traktir, centang “Catat sebagai Piutang”.</p>');
+  $('#piutang').onclick = e => { const b = e.target.closest('[data-act="terima"]'); if (b) terimaForm(arr.find(p => p.id === b.closest('.tg').dataset.id)); };
 }
 
 /* ---------- grafik ---------- */
@@ -336,7 +378,8 @@ function renderHistory() {
     const sign = t.tipe === 'MASUK' ? '+' : t.tipe === 'KELUAR' ? '−' : ''; const cls = t.tipe === 'MASUK' ? 'masuk' : t.tipe === 'KELUAR' ? 'keluar' : t.tipe === 'INVESTASI' ? 'invest' : 'netral';
     const net = t.tipe === 'KELUAR' ? t.nominal - (t.diskon || 0) : t.nominal;
     let dm = ''; if (t.dompet_asal && t.dompet_tujuan) dm = dompetNama(t.dompet_asal) + ' → ' + dompetNama(t.dompet_tujuan); else dm = dompetNama(t.dompet_asal || t.dompet_tujuan);
-    const auto = t.parent_id && SUMBER_AUTO.indexOf(t.sumber) >= 0 ? '<em class="bdg">otomatis</em>' : t.sumber === 'override' ? '<em class="bdg">manual</em>' : '';
+    const SB = { piutang: 'pengembalian piutang', susulan: 'susulan', defisit_auto: 'defisit otomatis', defisit_awal: 'saldo awal defisit', defisit_manual: 'defisit (diubah)' };
+    const auto = t.parent_id && SUMBER_AUTO.indexOf(t.sumber) >= 0 ? '<em class="bdg">otomatis</em>' : t.sumber === 'override' ? '<em class="bdg">manual</em>' : SB[t.sumber] ? `<em class="bdg">${SB[t.sumber]}</em>` : '';
     return `<div class="r ${t.review ? 'rv' : ''}" data-id="${esc(t.id)}"><span class="rd">${t.tanggal ? t.tanggal.slice(8, 10) + ' ' + BLN[+t.tanggal.slice(5, 7) - 1] + ' ' + t.tanggal.slice(2, 4) : '<em class="bdg warn">tanpa tanggal</em>'}</span>
       <span class="rk"><b>${esc(t.keterangan || '(tanpa keterangan)')}</b>${auto}${t.review ? '<em class="bdg warn">perlu cek</em>' : ''}<small>${esc(dm)}${t.pos_anggaran ? ' · Pos ' + esc(t.pos_anggaran) : ''}${t.diskon ? ' · diskon ' + rp(t.diskon) : ''}</small></span>
       <span class="rt"><i class="dot ${cls}"></i>${TIPE_LABEL[t.tipe]}${t.kategori ? ' · ' + esc(t.kategori) : ''}</span>
@@ -377,8 +420,8 @@ function saran(ket, tipe) {
 
 /* ---------- form transaksi ---------- */
 let FM = null;
-function bukaForm(tipe, edit) {
-  FM = { tipe: tipe || 'KELUAR', edit: edit || null, sentuh: {}, invMode: 'auto', rebalance: true };
+function bukaForm(tipe, edit, preset) {
+  FM = { tipe: tipe || 'KELUAR', edit: edit || null, sentuh: {}, invMode: 'auto', rebalance: true, preset: preset || {} };
   if (edit) {
     FM.tipe = edit.tipe;
     const anak = (S.data.transaksi || []).filter(t => t.parent_id === edit.id && t.tipe === 'INVESTASI');
@@ -386,6 +429,7 @@ function bukaForm(tipe, edit) {
     FM.invMode = auto.length ? 'auto' : anak.length ? 'manual' : 'none'; FM.rebalance = auto.length ? auto[0].sumber === 'rebalance' : true; FM.hadChildren = anak.length > 0;
     FM.alok = {}; anak.forEach(t => FM.alok[t.kategori] = t.nominal);
     if (!anak.length && edit.tipe === 'MASUK' && edit.kategori === 'Bebas') FM.invMode = 'auto';
+    { const pt = (S.data.piutang || []).find(p => p.transaksi_id === edit.id && p.status !== 'DIBATALKAN'); FM.piutOn = !!pt; FM.piutNama = pt ? pt.peminjam : ''; }
     FM.tujuan = anak.length ? anak[0].dompet_tujuan : cfgv('dompet_investasi_default', 'BIBIT'); FM.potong = anak.length ? !!anak[0].dompet_asal : cfgb('investasi_potong_dompet', true);
   } else { FM.tujuan = cfgv('dompet_investasi_default', 'BIBIT'); FM.potong = cfgb('investasi_potong_dompet', true); FM.alok = {}; }
   renderForm();
@@ -405,16 +449,18 @@ function renderForm() {
       `<label>Masuk ke dompet<select id="fTuj">${dompetOpts(['BANK', 'EWALLET', 'TUNAI'], null, e.dompet_tujuan || defDompet)}</select></label>` +
       `<div class="wide inv" id="invBox"></div>`;
   } else if (t === 'KELUAR') {
-    FM.kat = FM.kat && KAT.KELUAR.indexOf(FM.kat) >= 0 ? FM.kat : (e.kategori && KAT.KELUAR.indexOf(e.kategori) >= 0 ? e.kategori : 'Wajib');
+    FM.kat = FM.kat && KAT.KELUAR.indexOf(FM.kat) >= 0 ? FM.kat : (e.kategori && KAT.KELUAR.indexOf(e.kategori) >= 0 ? e.kategori : (FM.preset.kat || 'Wajib'));
     f += `<div class="wide fl">Kategori</div>` + chips(KAT.KELUAR, FM.kat, 'katChips') + nominal + `<label>Diskon (Rp)<input type="text" id="fDis" inputmode="decimal" value="${e.diskon ? esc(String(e.diskon).replace('.', ',')) : ''}" placeholder="0"></label>` +
       `<label>Dibayar dari<select id="fAsal">${dompetOpts(['BANK', 'EWALLET', 'TUNAI'], null, e.dompet_asal || defDompet)}</select></label>` +
       `<label>Pos Anggaran (opsional)<select id="fPos">${opt(POS, e.pos_anggaran || '', '— tidak ada —')}</select></label>` +
-      `<label class="wide hidden" id="lTarget">Item Tagihan Target<select id="fTarget"></select></label><label class="wide hidden" id="lHutang">Hutang yang dibayar<select id="fHutang"></select></label>`;
+      `<label class="wide hidden" id="lTarget">Item Tagihan Target<select id="fTarget"></select></label><label class="wide hidden" id="lHutang">Hutang yang dibayar<select id="fHutang"></select></label>` +
+      `<div class="wide hidden piut" id="lPiut"><label class="chk"><input type="checkbox" id="fPiut" ${FM.piutOn ? 'checked' : ''}> Catat sebagai Piutang (bisa ditagih)</label><label class="${FM.piutOn ? '' : 'hidden'}" id="lPem">Nama peminjam<input type="text" id="fPem" value="${esc(FM.piutNama || '')}" placeholder="mis. Budi"></label></div>`;
   } else if (t === 'INVESTASI') {
     FM.kat = FM.kat && KAT.INVESTASI.indexOf(FM.kat) >= 0 ? FM.kat : (e.kategori && KAT.INVESTASI.indexOf(e.kategori) >= 0 ? e.kategori : 'Tabungan');
     f += `<div class="wide fl">Pos investasi</div>` + chips(KAT.INVESTASI, FM.kat, 'katChips') + nominal +
       `<label>Ke dompet investasi<select id="fTuj">${dompetOpts(['INVESTASI'], null, e.dompet_tujuan || cfgv('dompet_investasi_default', 'BIBIT'))}</select></label>` +
-      `<label>Diambil dari (opsional)<select id="fAsal">${dompetOpts(['BANK', 'EWALLET', 'TUNAI'], null, e.dompet_asal || '', '— tidak mengurangi dompet —')}</select></label>`;
+      `<label>Diambil dari (opsional)<select id="fAsal">${dompetOpts(['BANK', 'EWALLET', 'TUNAI'], null, e.dompet_asal || '', '— tidak mengurangi dompet —')}</select></label>` +
+      `<label class="chk wide"><input type="checkbox" id="fSus" ${e.sumber === 'susulan' ? 'checked' : ''}> Investasi Susulan / Penyesuaian Historis (jangan potong saldo dompet saat ini)</label><div class="wide sug hidden" id="susInfo"></div>`;
   } else if (t === 'HUTANG') {
     FM.kat = 'Hutang Baru'; f += nominal + `<label>Jatuh tempo (opsional)<input type="date" id="fJt"></label><label>Uang diterima di (opsional)<select id="fTuj">${dompetOpts(['BANK', 'EWALLET', 'TUNAI'], null, e.dompet_tujuan || '', '— tidak masuk dompet —')}</select></label>`;
   } else if (t === 'TRANSFER') {
@@ -430,21 +476,30 @@ function renderForm() {
 function bindForm() {
   const m = $('#modal'); $$('[data-x]', m).forEach(b => b.onclick = closeModal);
   $$('.tab', m).forEach(b => b.onclick = () => { FM.tipe = b.dataset.tipe; FM.kat = null; syncMemory(); renderForm(); });
-  const kc = $('#katChips'); if (kc) kc.onclick = ev => { const b = ev.target.closest('.cp'); if (!b) return; FM.kat = b.dataset.v; FM.sentuh.kat = true; $$('.cp', kc).forEach(x => x.classList.toggle('on', x === b)); afterKat(); };
+  const kc = $('#katChips'); if (kc) kc.onclick = ev => { const b = ev.target.closest('.cp'); if (!b) return; FM.kat = b.dataset.v; FM.sentuh.kat = true; $$('.cp', kc).forEach(x => x.classList.toggle('on', x === b)); afterKat(); if ($('#fSus')) updateSus(); };
   const ket = $('#fKet'); if (ket && (FM.tipe === 'KELUAR' || FM.tipe === 'MASUK')) {
     ket.oninput = () => { clearTimeout(bindForm.t); bindForm.t = setTimeout(applySaran, 250); };
     ['fPos', 'fTarget', 'fAsal', 'fTuj'].forEach(id => { const el = $('#' + id); if (el) el.addEventListener('change', () => FM.sentuh[id] = true); });
   }
-  const nom = $('#fNom'); if (nom) nom.oninput = () => { if (FM.tipe === 'MASUK') renderInv(); };
+  const nom = $('#fNom'); if (nom) nom.oninput = () => { if (FM.tipe === 'MASUK') renderInv(); if (FM.tipe === 'INVESTASI') updateSus(); };
+  const fp = $('#fPiut'); if (fp) fp.onchange = () => { FM.piutOn = fp.checked; $('#lPem').classList.toggle('hidden', !fp.checked); if (fp.checked) $('#fPem').focus(); };
+  const fs = $('#fSus'); if (fs) { fs.onchange = updateSus; const tj = $('#fTuj'); if (tj) tj.onchange = updateSus; updateSus(); }
   afterKat(); $('#frm').onsubmit = ev => { ev.preventDefault(); simpan(); };
+}
+function updateSus() {
+  const on = $('#fSus').checked, asal = $('#fAsal'), box = $('#susInfo'); asal.disabled = on; if (on) asal.value = '';
+  if (!on) { box.classList.add('hidden'); return; }
+  const tj = $('#fTuj').value, nom = parseNum($('#fNom').value); const sal = saldoDompet(); let now = sal[tj] || 0; if (FM.edit && FM.edit.sumber === 'susulan' && FM.edit.dompet_tujuan === tj) now -= FM.edit.nominal;
+  box.classList.remove('hidden'); box.innerHTML = `Hanya menambah akumulasi <b>${esc(FM.kat)}</b> (untuk rasio 15-10-5) dan modal <b>${esc(dompetNama(tj))}</b>: ${rp(now, true)} → <b>${rp(now + nom, true)}</b>. Saldo bank/e-wallet harian tidak berubah. Isi tanggal sesuai waktu setoran sebenarnya.`;
 }
 function syncMemory() { const g = id => { const e = $('#' + id); return e ? e.value : ''; }; FM.keep = { tgl: g('fTgl'), ket: g('fKet'), nom: g('fNom') }; }
 function afterKat() {
   if (FM.tipe === 'KELUAR') {
+    $('#lPiut').classList.toggle('hidden', FM.kat !== 'Pinjamkan/Traktir');
     const bt = FM.kat === 'Bayar Target', bh = FM.kat === 'Bayar Hutang'; $('#lTarget').classList.toggle('hidden', !bt); $('#lHutang').classList.toggle('hidden', !bh);
     if (bt) { const cur = (FM.edit && FM.edit.target_id) || FM.target_id || ''; const arr = targetStatus().filter(t => t.aktif && (t.status !== 'Lunas' || t.id === cur)).sort((a, b) => (a.jatuh_tempo || '9').localeCompare(b.jatuh_tempo || '9'));
       $('#fTarget').innerHTML = opt(arr.map(t => ({ v: t.id, l: t.nama + ' · ' + rpPlain(t.nominal) + (t.jatuh_tempo ? ' · ' + t.jatuh_tempo : '') + ' · ' + t.status })), cur, '— pilih item tagihan —'); }
-    if (bh) { const cur = (FM.edit && FM.edit.hutang_id) || ''; $('#fHutang').innerHTML = opt(hutangRingkas().filter(h => !h.lunas || h.id === cur).map(h => ({ v: h.id, l: h.pemberi + ' · sisa ' + rpPlain(h.sisa) })), cur, '— pilih hutang —'); }
+    if (bh) { const cur = (FM.edit && FM.edit.hutang_id) || FM.preset.hutang || ''; $('#fHutang').innerHTML = opt(hutangRingkas().filter(h => !h.lunas || h.id === cur).map(h => ({ v: h.id, l: h.pemberi + ' · sisa ' + rpPlain(h.sisa) })), cur, '— pilih hutang —'); }
   }
   if (FM.tipe === 'MASUK') renderInv();
 }
@@ -483,8 +538,9 @@ async function simpan() {
   const p = { tipe: FM.tipe, kategori: FM.kat || '', tanggal: v('fTgl'), keterangan: v('fKet').trim(), nominal: parseNum(v('fNom')), diskon: parseNum(v('fDis')) };
   if (!(p.nominal > 0)) { toast('Nominal harus lebih dari 0.', true); return; }
   if (FM.tipe === 'MASUK') p.dompet_tujuan = v('fTuj');
+  if (FM.tipe === 'KELUAR' && FM.kat === 'Pinjamkan/Traktir') { p.piutang = { aktif: $('#fPiut').checked, peminjam: v('fPem').trim() }; if (p.piutang.aktif && !p.piutang.peminjam) { toast('Isi nama peminjam untuk mencatat piutang.', true); return; } }
   if (FM.tipe === 'KELUAR') { p.dompet_asal = v('fAsal'); p.pos_anggaran = v('fPos'); p.target_id = FM.kat === 'Bayar Target' ? v('fTarget') : ''; p.hutang_id = FM.kat === 'Bayar Hutang' ? v('fHutang') : ''; }
-  if (FM.tipe === 'INVESTASI') { p.dompet_tujuan = v('fTuj'); p.dompet_asal = v('fAsal'); }
+  if (FM.tipe === 'INVESTASI') { p.dompet_tujuan = v('fTuj'); p.susulan = $('#fSus').checked; p.dompet_asal = p.susulan ? '' : v('fAsal'); }
   if (FM.tipe === 'HUTANG') { p.dompet_tujuan = v('fTuj'); p.jatuh_tempo = v('fJt'); p.pemberi = p.keterangan; }
   if (FM.tipe === 'TRANSFER') { p.dompet_asal = v('fAsal'); p.dompet_tujuan = v('fTuj'); p.biaya_admin = parseNum(v('fAdm')); }
   if (FM.tipe === 'MUTASI') { p.dompet_asal = v('fAsal'); p.dompet_tujuan = v('fTuj'); }
@@ -505,7 +561,7 @@ async function simpan() {
 /* ---------- kelola (master data) ---------- */
 function formRecord(judul, kolom, row, onSave, opts) {
   opts = opts || {};
-  const inp = c => { const v = row[c.k] !== undefined ? row[c.k] : (c.def !== undefined ? c.def : ''); const dis = c.ro && opts.edit ? 'disabled' : '';
+  const inp = c => { if (c.t === 'note') return `<p class="wide note">${c.l}</p>`; const v = row[c.k] !== undefined ? row[c.k] : (c.def !== undefined ? c.def : ''); const dis = c.ro && opts.edit ? 'disabled' : '';
     if (c.t === 'select') return `<label>${c.l}<select data-k="${c.k}" ${dis}>${opt(c.opts, v, c.blank)}</select></label>`;
     if (c.t === 'bool') return `<label class="chk"><input type="checkbox" data-k="${c.k}" ${v === true || v === 'TRUE' ? 'checked' : ''}> ${c.l}</label>`;
     return `<label>${c.l}<input type="${c.t === 'date' ? 'date' : 'text'}" data-k="${c.k}" data-t="${c.t || 'text'}" value="${esc(c.t === 'num' && v !== '' && v !== null ? String(v).replace('.', ',') : v)}" ${c.t === 'num' ? 'inputmode="decimal"' : ''} ${dis}></label>`; };
@@ -520,12 +576,14 @@ function kelolaMenu() {
     <button data-k="dompet"><b>Dompet & saldo awal</b><small>Tambah akun, saldo awal, nilai pasar Bibit</small></button>
     <button data-k="anggaran"><b>Anggaran bulanan</b><small>Pokok, Bensin, Jajan</small></button>
     <button data-k="target"><b>Target & tagihan</b><small>BPJS, Dana Punia, langganan</small></button>
-    <button data-k="hutang"><b>Hutang</b><small>Tambah / tandai lunas</small></button>
+    <button data-k="hutang"><b>Hutang</b><small>Akumulasi Hutang Defisit & hutang lain</small></button>
+    <button data-k="piutang"><b>Piutang</b><small>Riwayat pinjaman ke orang lain, terima pengembalian</small></button>
+    <button data-k="tutup"><b>Hitung ulang defisit bulanan</b><small>Catat bulan yang sudah lewat ke Akumulasi Hutang Defisit</small></button>
     <button data-k="periode"><b>Penanda periode</b><small>Kerja/Libur, Keluarga/Sendiri</small></button>
     <button data-k="aturan"><b>Aturan saran kategori</b><small>Kata kunci → kategori / pos / target</small></button>
     <button data-k="setelan"><b>Pengaturan tampilan & aturan</b><small>Siklus bulan, rasio, pembulatan</small></button></div>`, 'small');
   $$('[data-x]').forEach(b => b.onclick = closeModal);
-  $$('.menu button').forEach(b => b.onclick = () => ({ dompet: kDompet, anggaran: kAnggaran, target: kTarget, hutang: kHutang, periode: kPeriode, aturan: kAturan, setelan: kSetelan })[b.dataset.k]());
+  $$('.menu button').forEach(b => b.onclick = () => ({ dompet: kDompet, anggaran: kAnggaran, target: kTarget, hutang: kHutang, piutang: kPiutang, tutup: tutupManual, periode: kPeriode, aturan: kAturan, setelan: kSetelan })[b.dataset.k]());
 }
 function daftar(judul, rowsHtml, tambahLabel, onTambah) {
   openModal(`<div class="mh"><h3>${judul}</h3><button class="x" data-x>✕</button></div><div class="lst">${rowsHtml || '<p class="muted">Belum ada data.</p>'}</div><div class="actions"><button class="btn ghost" id="bk">‹ Kembali</button>${tambahLabel ? `<button class="btn pri" id="tb">${tambahLabel}</button>` : ''}</div>`);
@@ -562,8 +620,38 @@ function tForm(row, edit) { formRecord(edit ? 'Ubah target' : 'Target baru', [{ 
 function kHutang() {
   const rows = hutangRingkas().map(h => `<div class="li" data-id="${esc(h.id)}"><div><b>${esc(h.pemberi)}</b><small>${h.lunas ? 'LUNAS' : 'sisa ' + rp(h.sisa)} · pokok ${rp(h.pokok)} · terbayar ${rp(h.bayar)}</small></div><button class="ib">Ubah</button></div>`).join('');
   daftar('Hutang', rows, null); $$('.li').forEach(li => li.querySelector('button').onclick = () => formRecord('Ubah hutang', [{ k: 'pemberi', l: 'Pemberi hutang' }, { k: 'jatuh_tempo', l: 'Jatuh tempo', t: 'date' }, { k: 'status', l: 'Status', t: 'select', opts: ['AKTIF', 'LUNAS'] }, { k: 'catatan', l: 'Catatan' }], (S.data.hutang || []).find(h => h.id === li.dataset.id), async o => { o.id = li.dataset.id; await aksi('upsert', { tabel: 'Hutang', row: o }, 'Hutang disimpan'); }, { edit: true, back: kHutang }));
-  const note = document.createElement('p'); note.className = 'note'; note.textContent = 'Hutang baru dicatat lewat tombol Tambah › Hutang. Pembayaran lewat Keluar › Bayar Hutang.'; $('.lst').after(note);
+  const note = document.createElement('p'); note.className = 'note'; note.textContent = 'Hutang pihak luar dicatat lewat Tambah › Hutang. Defisit bulanan masuk otomatis ke Akumulasi Hutang Defisit. Pembayaran lewat Keluar › Bayar Hutang (inilah satu-satunya yang mengurangi saldo dompet).'; $('.lst').after(note);
 }
+function terimaForm(p, back) {
+  const dompet = (S.data.dompet || []).filter(d => d.aktif && d.jenis !== 'INVESTASI').sort((a, b) => a.urutan - b.urutan).map(d => ({ v: d.id, l: d.nama }));
+  formRecord('Terima pengembalian · ' + p.peminjam, [
+    { k: 'tanggal', l: 'Tanggal diterima', t: 'date', def: today() },
+    { k: 'nominal', l: 'Nominal (sisa ' + rpPlain(p.sisaRaw) + ')', t: 'num', def: p.sisaRaw },
+    { k: 'dompet_tujuan', l: 'Masuk ke dompet', t: 'select', opts: dompet, def: cfgv('dompet_default', 'TUNAI') },
+    { k: 'keterangan', l: 'Keterangan', def: 'Pengembalian piutang - ' + p.peminjam },
+    { t: 'note', l: 'Dicatat sebagai Uang Masuk › Bebas: tidak memicu investasi 30% dan mengurangi sisa piutang ' + esc(p.peminjam) + '.' }],
+    {}, async o => { if (!(o.nominal > 0)) { toast('Nominal harus lebih dari 0.', true); throw new Error('x'); } await aksi('terima_piutang', Object.assign({ piutang_id: p.id }, o), 'Pengembalian dicatat'); }, { back: back || closeModal });
+}
+function kPiutang() {
+  const order = { AKTIF: 0, TIDAK_KEMBALI: 1, LUNAS: 2, DIBATALKAN: 3 };
+  const arr = piutangRingkas().sort((a, b) => order[a.status] - order[b.status] || (b.tanggal || '').localeCompare(a.tanggal || ''));
+  const rows = arr.map(p => `<div class="li" data-id="${esc(p.id)}"><div><b>${esc(p.peminjam)} · ${rp(p.nominal)}</b><small>${p.status.replace('_', ' ')} · ${p.tanggal || ''} · kembali ${rp(p.bayar)}${p.status === 'AKTIF' ? ' · sisa ' + rp(p.sisaRaw) : p.status === 'TIDAK_KEMBALI' ? ' · tidak kembali ' + rp(p.sisaRaw) : ''}</small></div>${(p.status === 'AKTIF' || p.status === 'TIDAK_KEMBALI') && p.sisaRaw > 0 ? '<button class="ib" data-a="t">Terima</button>' : ''}<button class="ib" data-a="u">Ubah</button></div>`).join('');
+  daftar('Piutang (riwayat lengkap)', rows, null);
+  const note = document.createElement('p'); note.className = 'note'; note.textContent = 'Piutang dibuat lewat Keluar › Pinjamkan/Traktir dengan centang “Catat sebagai Piutang”. Status “Tidak kembali” menyimpan catatan total uang yang pernah dipinjamkan tanpa menagih lagi.'; $('.lst').after(note);
+  $$('.li').forEach(li => { const p = arr.find(x => x.id === li.dataset.id);
+    const bt = li.querySelector('[data-a="t"]'); if (bt) bt.onclick = () => terimaForm(p, kPiutang);
+    li.querySelector('[data-a="u"]').onclick = () => formRecord('Ubah piutang', [{ k: 'peminjam', l: 'Nama peminjam' }].concat(p.status === 'AKTIF' || p.status === 'TIDAK_KEMBALI' ? [{ k: 'status', l: 'Status', t: 'select', opts: [{ v: 'AKTIF', l: 'Aktif (masih ditagih)' }, { v: 'TIDAK_KEMBALI', l: 'Tidak kembali (simpan sebagai riwayat)' }] }] : [], [{ k: 'catatan', l: 'Catatan' }]), p, async o => { o.id = p.id; await aksi('upsert', { tabel: 'Piutang', row: o }, 'Piutang disimpan'); }, { edit: true, back: kPiutang }); });
+}
+async function jalankanTutup(manual) {
+  if (DEMO) { if (manual) toast('Mode demo: tidak ada server.', true); return; }
+  if (!manual && S.tutupSudah) return; S.tutupSudah = true;
+  try {
+    const r = await apiWrite('tutup_bulan', {});
+    if (r && (r.dibuat || r.diubah || r.dihapus)) { await muat(true); toast('Defisit bulan lalu dicatat: ' + r.detail.map(d => d.bulan + ' ' + rp(d.defisit, true)).join(', ')); }
+    else if (manual) toast(r && r.nonaktif ? 'Defisit otomatis nonaktif di Config.' : 'Tidak ada bulan yang perlu diperbarui.');
+  } catch (e) { if (manual) toast(e.message, true); }
+}
+function tutupManual() { closeModal(); jalankanTutup(true); }
 function kPeriode() {
   const key = S.period.mode === 'bulan' ? S.period.key : keyOf(today()); const row = (S.data.periode || []).find(p => p.bulan === key) || { bulan: key };
   formRecord('Penanda ' + keyLabel(key), [{ k: 'mode_kerja', l: 'Mode', t: 'select', opts: ['Kerja', 'Libur'], blank: '—' }, { k: 'tinggal', l: 'Tinggal', t: 'select', opts: ['Keluarga', 'Sendiri'], blank: '—' }, { k: 'metode', l: 'Catatan metode alokasi' }], row, async o => { o.bulan = key; await aksi('upsert', { tabel: 'Periode', row: o }, 'Periode disimpan'); }, { edit: true, back: kelolaMenu });
@@ -580,7 +668,7 @@ function kSetelan() {
   openModal(`<div class="mh"><h3>Pengaturan</h3><button class="x" data-x>✕</button></div><form id="rf" class="grid">
     <label>Filter bulan memakai<select id="sMode"><option value="KALENDER" ${S.prefs.mode === 'KALENDER' ? 'selected' : ''}>Tanggal kalender (1 – akhir bulan)</option><option value="SIKLUS" ${S.prefs.mode === 'SIKLUS' ? 'selected' : ''}>Siklus gaji</option></select></label>
     <label>Siklus dimulai tanggal<input type="text" id="sHari" inputmode="numeric" value="${S.prefs.hari}"></label>
-    <p class="wide note">Pilihan ini tersimpan di perangkat ini. Contoh siklus 25: 25 Jan – 24 Feb dihitung sebagai “Jan”.</p>
+    <p class="wide note">Tersimpan di Config (berlaku di semua perangkat, juga untuk penutupan defisit bulanan). Contoh siklus 25: 25 Jan – 24 Feb dihitung sebagai “Jan”.</p>
     <label>Pembulatan investasi (Rp)<input type="text" id="sRound" inputmode="decimal" value="${cur('pembulatan')}"></label>
     <label>Mode pembulatan<select id="sRM">${opt(['NEAREST', 'FLOOR', 'CEIL'], cur('pembulatan_mode') || 'NEAREST')}</select></label>
     <label>Saldo awal berlaku mulai<input type="date" id="sCut" value="${cur('tanggal_saldo_awal').slice(0, 10)}"></label>
@@ -588,10 +676,11 @@ function kSetelan() {
     <div class="actions wide"><button type="button" class="btn ghost" id="bk">‹ Kembali</button><button class="btn pri" type="submit">Simpan</button></div></form>`, 'small');
   $$('[data-x]').forEach(b => b.onclick = closeModal); $('#bk').onclick = kelolaMenu;
   $('#rf').onsubmit = async ev => { ev.preventDefault();
-    S.prefs.mode = $('#sMode').value; S.prefs.hari = Math.min(28, Math.max(2, parseInt($('#sHari').value, 10) || 25)); savePrefs(); S.period.key = keyOf(today()); S.period.year = S.period.key.slice(0, 4);
-    try { const set = { pembulatan: parseNum($('#sRound').value) || 1000, pembulatan_mode: $('#sRM').value, tanggal_saldo_awal: $('#sCut').value, tanggal_mulai_rasio: $('#sMul').value };
+    const modeBaru = $('#sMode').value, hariBaru = Math.min(28, Math.max(2, parseInt($('#sHari').value, 10) || 25));
+    if (DEMO) { S.prefs.mode = modeBaru; S.prefs.hari = hariBaru; S.prefs.modeSet = true; S.period.key = keyOf(today()); S.period.year = S.period.key.slice(0, 4); }
+    try { const set = { mode_bulan: modeBaru, hari_awal_siklus: hariBaru, pembulatan: parseNum($('#sRound').value) || 1000, pembulatan_mode: $('#sRM').value, tanggal_saldo_awal: $('#sCut').value, tanggal_mulai_rasio: $('#sMul').value };
       for (const k of Object.keys(set)) if (String(set[k]) !== cur(k)) await apiWrite('upsert', { tabel: 'Config', row: { kunci: k, nilai: set[k] } });
-      await muat(true); toast('Pengaturan disimpan'); closeModal(); } catch (e) { if (e.message !== 'demo') toast(e.message, true); else { render(); closeModal(); } } };
+      S.period.key = ''; await muat(true); toast('Pengaturan disimpan'); closeModal(); } catch (e) { if (e.message !== 'demo') toast(e.message, true); else { render(); closeModal(); } } };
 }
 
 /* ---------- demo ---------- */
@@ -607,6 +696,11 @@ function demoData() {
     ['bensin', 'nasi ayam', 'laundry', 'canang', 'air galon', 'bensin'].forEach((k, i) => mk({ tanggal: dt(mo, 6 + i * 3), keterangan: k, tipe: 'KELUAR', kategori: k === 'bensin' ? 'Wajib' : 'Jajan', nominal: 15000 + i * 9500 + mo * 1000, diskon: i === 1 ? 2000 : 0, dompet_asal: 'TUNAI', pos_anggaran: k === 'bensin' ? 'Bensin' : 'Jajan' }));
     mk({ tanggal: dt(mo, 9), keterangan: 'bpjs kesehatan', tipe: 'KELUAR', kategori: 'Bayar Target', nominal: 102500, dompet_asal: 'BPD', target_id: 'tg' + mo });
   }
+  mk({ id: 'dpt1', tanggal: dt(1, 10), keterangan: 'pinjam budi', tipe: 'KELUAR', kategori: 'Pinjamkan/Traktir', nominal: 300000, dompet_asal: 'TUNAI', piutang_id: 'pt1' });
+  mk({ tanggal: dt(0, 4), keterangan: 'Pengembalian piutang - Budi', tipe: 'MASUK', kategori: 'Bebas', nominal: 100000, dompet_tujuan: 'TUNAI', piutang_id: 'pt1', sumber: 'piutang' });
+  mk({ tanggal: '2026-11-30', keterangan: 'Saldo awal Akumulasi Hutang Defisit (historis sheet 2026)', tipe: 'HUTANG', kategori: 'Hutang Baru', nominal: 2656383, hutang_id: 'ht_defisit', sumber: 'defisit_awal' });
+  mk({ tanggal: dt(1, 28), keterangan: 'Defisit bulan lalu (otomatis)', tipe: 'HUTANG', kategori: 'Hutang Baru', nominal: 185000, hutang_id: 'ht_defisit', sumber: 'defisit_auto', catatan: 'periode:demo' });
+  mk({ tanggal: '2025-09-15', keterangan: 'setor bibit susulan', tipe: 'INVESTASI', kategori: 'Skill', nominal: 500000, dompet_tujuan: 'BIBIT', sumber: 'susulan' });
   mk({ tanggal: '', keterangan: 'admin bpd', tipe: 'MUTASI', nominal: 10000, dompet_asal: 'BPD', review: true });
   const dm = [['TUNAI', 'Tunai / Cash', 'TUNAI', 350000], ['BANK_INDRA', 'Bank Indra', 'BANK', 0], ['BRI', 'BRI', 'BANK', 51983.44], ['BPD', 'BPD', 'BANK', 7430001.23], ['SEABANK', 'SeaBank', 'BANK', 674605], ['MANDIRI', 'Mandiri', 'BANK', 0], ['DANA', 'DANA', 'EWALLET', 0], ['OVO', 'OVO', 'EWALLET', 0], ['SHOPEEPAY', 'ShopeePay', 'EWALLET', 0], ['BIBIT', 'Bibit', 'INVESTASI', 4200000], ['INDRA_TABUNGAN', 'Bank Indra (Tabungan/Investasi)', 'INVESTASI', 0]];
   const tg = []; for (let mo = 4; mo >= 0; mo--) tg.push({ id: 'tg' + mo, nama: 'BPJS+admin', tipe: 'Langganan', nominal: 102500, jatuh_tempo: dt(mo, 9), aktif: true });
@@ -614,9 +708,9 @@ function demoData() {
   const key = (() => { const x = d0; return x.getFullYear() + '-' + pad(x.getMonth() + 1); })();
   return { tz: 'Asia/Makassar', transaksi: tx, dompet: dm.map((a, i) => ({ id: a[0], nama: a[1], jenis: a[2], saldo_awal: a[3], aktif: true, urutan: i + 1, nilai_pasar: a[0] === 'BIBIT' ? 7912000 : '', nilai_pasar_tanggal: '' })),
     anggaran: [{ bulan: key, pos: 'Pokok', nominal: 1015000 }, { bulan: key, pos: 'Bensin', nominal: 200000 }, { bulan: key, pos: 'Jajan', nominal: 500000 }], target: tg,
-    hutang: [{ id: 'h1', pemberi: 'Contoh: Pinjam Budi', tanggal: dt(1, 3), jatuh_tempo: '', status: 'AKTIF', catatan: '' }], periode: [{ bulan: key, mode_kerja: 'Kerja', tinggal: 'Sendiri', metode: '70/30' }],
+    hutang: [{ id: 'ht_defisit', pemberi: 'Akumulasi Hutang Defisit', tanggal: '2026-11-30', jatuh_tempo: '', status: 'AKTIF', catatan: '' }, { id: 'h1', pemberi: 'Contoh: Pinjam Ani', tanggal: dt(1, 3), jatuh_tempo: '', status: 'AKTIF', catatan: '' }], piutang: [{ id: 'pt1', peminjam: 'Budi', tanggal: dt(1, 10), nominal: 300000, transaksi_id: 'dpt1', status: 'AKTIF', catatan: '' }], periode: [{ bulan: key, mode_kerja: 'Kerja', tinggal: 'Sendiri', metode: '70/30' }],
     aturan_saran: [{ kata_kunci: 'bensin', tipe: 'KELUAR', kategori: 'Wajib', pos_anggaran: 'Bensin', target_nama: '' }, { kata_kunci: 'bpjs', tipe: 'KELUAR', kategori: 'Bayar Target', pos_anggaran: '', target_nama: 'BPJS' }, { kata_kunci: 'bunga', tipe: 'MASUK', kategori: 'Bebas', pos_anggaran: '', target_nama: '' }],
-    config: { alokasi_investasi: 0.3, rasio_tabungan: 0.15, rasio_skill: 0.1, rasio_cadangan: 0.05, pembulatan: 1000, pembulatan_mode: 'NEAREST', toleransi_rasio: 0.005, dompet_default: 'TUNAI', dompet_investasi_default: 'BIBIT', investasi_potong_dompet: 'TRUE', tanggal_saldo_awal: dt(4, 1), tanggal_mulai_rasio: dt(4, 1), mode_bulan: 'KALENDER', hari_awal_siklus: 25, tampilkan_periode: 'TRUE' } };
+    config: { alokasi_investasi: 0.3, rasio_tabungan: 0.15, rasio_skill: 0.1, rasio_cadangan: 0.05, pembulatan: 1000, pembulatan_mode: 'NEAREST', toleransi_rasio: 0.005, dompet_default: 'TUNAI', dompet_investasi_default: 'BIBIT', investasi_potong_dompet: 'TRUE', tanggal_saldo_awal: dt(4, 1), tanggal_mulai_rasio: dt(4, 1), defisit_otomatis: 'TRUE', defisit_mulai_bulan: '2027-01', mode_bulan: 'KALENDER', hari_awal_siklus: 25, tampilkan_periode: 'TRUE' } };
 }
 
 /* ---------- event ---------- */
@@ -638,7 +732,7 @@ function init() {
     else { const anak = S.data.transaksi.filter(x => x.parent_id === id).length; confirmBox(`Hapus “${esc(t.keterangan || t.tipe)}” (${rp(t.nominal, true)})?${anak ? `<br><small>${anak} baris turunan (investasi otomatis / biaya admin) ikut dihapus.</small>` : ''}`, async () => { try { await aksi('delete', { id }, 'Transaksi dihapus'); closeModal(); } catch (er) { } }); } };
   $('#modal').addEventListener('mousedown', e => { if (e.target.id === 'modal') closeModal(); });
   ['click', 'keydown', 'touchstart'].forEach(ev => document.addEventListener(ev, resetIdle, { passive: true }));
-  if (S.token && !DEMO) { muat().then(() => { $('#lock').classList.add('hidden'); $('#app').classList.remove('hidden'); resetIdle(); }).catch(() => kunci()); }
+  if (S.token && !DEMO) { muat().then(() => { $('#lock').classList.add('hidden'); $('#app').classList.remove('hidden'); resetIdle(); jalankanTutup(); }).catch(() => kunci()); }
   if (DEMO) $('#pinInfo').textContent = 'MODE DEMO: PIN bebas 6 digit (data contoh).';
 }
 document.addEventListener('DOMContentLoaded', init);
